@@ -8,6 +8,13 @@ import { corsHeaders, jsonResponse, errorResponse } from "../_shared/cors.ts";
 import { getAuthenticatedUser } from "../_shared/supabaseClient.ts";
 import { enrichIdsWithNames } from "../_shared/names.ts";
 import { parseOptionalEventTime } from "../_shared/eventTime.ts";
+import {
+  applyEventMonthOverlapFilter,
+  assertEndOnOrAfterStart,
+  cairoTodayISO,
+  parseOptionalEndDate,
+  parseStrictISODate,
+} from "../_shared/eventDates.ts";
 
 function parsePath(req: Request) {
   const segments = new URL(req.url).pathname.split("/").filter(Boolean);
@@ -40,12 +47,12 @@ Deno.serve(async (req: Request) => {
   if (rest[0] === "month") {
     if (req.method !== "GET") return errorResponse("Method not allowed", 405);
 
-    const now = new Date();
+    const [cairoY, cairoM] = cairoTodayISO().split("-").map(Number);
     const yearParam = url.searchParams.get("year");
     const monthParam = url.searchParams.get("month");
 
-    const year = yearParam != null ? Number(yearParam) : now.getUTCFullYear();
-    const month = monthParam != null ? Number(monthParam) : now.getUTCMonth() + 1;
+    const year = yearParam != null ? Number(yearParam) : cairoY;
+    const month = monthParam != null ? Number(monthParam) : cairoM;
 
     if (!Number.isInteger(year) || year < 1) {
       return errorResponse("year must be a valid integer", 400);
@@ -56,12 +63,10 @@ Deno.serve(async (req: Request) => {
 
     const { start, endExclusive } = monthRange(year, month);
 
-    const { data, error } = await supabase
-      .from("notifications")
-      .select("*")
-      .eq("type", "GENERAL")
-      .gte("notification_date", start)
-      .lt("notification_date", endExclusive)
+    let query = supabase.from("notifications").select("*").eq("type", "GENERAL");
+    query = applyEventMonthOverlapFilter(query, start, endExclusive);
+
+    const { data, error } = await query
       .order("notification_date", { ascending: true })
       .order("event_time", { ascending: true, nullsFirst: false });
 
@@ -78,6 +83,7 @@ Deno.serve(async (req: Request) => {
         title?: string;
         message?: string | null;
         notification_date?: string;
+        end_date?: string | null;
         event_time?: string | null;
         child_id?: string | null;
       };
@@ -97,10 +103,14 @@ Deno.serve(async (req: Request) => {
         update.message = body.message?.trim() ? body.message.trim() : null;
       }
       if (body.notification_date !== undefined) {
-        if (!body.notification_date || isNaN(Date.parse(body.notification_date))) {
-          return errorResponse("notification_date must be a valid date", 400);
-        }
-        update.notification_date = body.notification_date;
+        const parsed = parseStrictISODate(body.notification_date);
+        if (!parsed.ok) return errorResponse("notification_date must be a valid date (YYYY-MM-DD)", 400);
+        update.notification_date = parsed.date;
+      }
+      if (body.end_date !== undefined) {
+        const parsedEnd = parseOptionalEndDate(body.end_date);
+        if (!parsedEnd.ok) return errorResponse(parsedEnd.error, 400);
+        update.end_date = parsedEnd.date;
       }
       if (body.event_time !== undefined) {
         const parsed = parseOptionalEventTime(body.event_time);
@@ -113,6 +123,16 @@ Deno.serve(async (req: Request) => {
 
       if (Object.keys(update).length === 0) {
         return errorResponse("No updatable fields supplied", 400);
+      }
+
+      const startForCheck =
+        (update.notification_date as string | undefined) ?? body.notification_date;
+      if (startForCheck && body.end_date !== undefined) {
+        const parsedEnd = parseOptionalEndDate(body.end_date);
+        if (parsedEnd.ok) {
+          const rangeOk = assertEndOnOrAfterStart(startForCheck, parsedEnd.date);
+          if (!rangeOk.ok) return errorResponse(rangeOk.error, 400);
+        }
       }
 
       const { data, error } = await supabase
@@ -156,6 +176,7 @@ Deno.serve(async (req: Request) => {
       title?: string;
       message?: string;
       notification_date?: string;
+      end_date?: string | null;
       event_time?: string | null;
       child_id?: string | null;
     };
@@ -166,9 +187,15 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!body.title || !body.title.trim()) return errorResponse("title is required", 400);
-    if (!body.notification_date || isNaN(Date.parse(body.notification_date))) {
-      return errorResponse("notification_date must be a valid date", 400);
-    }
+    if (!body.notification_date) return errorResponse("notification_date must be a valid date", 400);
+    const parsedStart = parseStrictISODate(body.notification_date);
+    if (!parsedStart.ok) return errorResponse("notification_date must be a valid date (YYYY-MM-DD)", 400);
+
+    const parsedEnd = parseOptionalEndDate(body.end_date);
+    if (!parsedEnd.ok) return errorResponse(parsedEnd.error, 400);
+    const endDate = parsedEnd.date === undefined ? null : parsedEnd.date;
+    const rangeOk = assertEndOnOrAfterStart(parsedStart.date, endDate);
+    if (!rangeOk.ok) return errorResponse(rangeOk.error, 400);
 
     const parsedTime = parseOptionalEventTime(body.event_time);
     if (!parsedTime.ok) return errorResponse(parsedTime.error, 400);
@@ -180,7 +207,8 @@ Deno.serve(async (req: Request) => {
         type: "GENERAL",
         title: body.title.trim(),
         message: body.message?.trim() ? body.message.trim() : null,
-        notification_date: body.notification_date,
+        notification_date: parsedStart.date,
+        end_date: endDate,
         event_time: parsedTime.time,
         child_id: body.child_id ?? null,
       })
