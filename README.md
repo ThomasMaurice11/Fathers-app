@@ -163,17 +163,39 @@ a test user from your frontend and logging the session.
 | GET | `/confession-reminders` | Active overdue reminders (`?unread_only=true` supported) |
 | POST | `/mark-confession-reminder-read/:childId` | Mark a reminder as read |
 | POST | `/snooze-confession-reminder/:childId` | Snooze a reminder (`{ "snoozed_until": "YYYY-MM-DD" }`) |
-| GET | `/events` | My general events (`?date=YYYY-MM-DD` optional) |
-| GET | `/events/general/today` | Today's general events |
-| GET | `/events/general?date=YYYY-MM-DD` | General events for a date |
-| POST | `/events` | Create a general event |
-| PATCH | `/events/:id/read` | Mark a general event as read |
-| GET | `/notifications/month` | Month events (`?year=&month=`, defaults to current UTC) |
-| POST | `/notifications` | Create notification (`title`, `notification_date`, optional `message`/`event_time`/`child_id`) |
+| GET | `/events` | My general events (`?date=YYYY-MM-DD` optional — overlap filter) |
+| GET | `/events/general/today` | General events covering today (Africa/Cairo) |
+| GET | `/events/general?date=YYYY-MM-DD` | General events covering that day (`date` strict `YYYY-MM-DD`) |
+| POST | `/events` | Create general event (`event_date` start, optional `end_date`, `event_time`, …) |
+| PATCH | `/events/:id` | Update event (optional `end_date`; `null` clears multi-day) |
+| DELETE | `/events/:id` | Delete general event |
+| PATCH | `/events/:id/read` | Mark a general event as read (one flag per event) |
+| GET | `/notifications/month` | Month calendar (`?year=&month=`; defaults **Africa/Cairo**; overlap filter) |
+| POST | `/notifications` | Create notification (`notification_date` start, optional `end_date`, …) |
+| PATCH | `/notifications/:id` | Update notification (same date rules as events) |
+| DELETE | `/notifications/:id` | Delete notification |
 | GET | `/birthdays/today` | Today's birthdays |
 | GET | `/birthdays?date=YYYY-MM-DD` | Birthdays for a date (month/day only) |
 | GET | `/stages` | List the 19 predefined stages (read-only) |
-| GET | `/dashboard` | Combined dashboard payload (dates in Africa/Cairo; general events = today through today+6) |
+| GET | `/dashboard` | Combined dashboard payload (Africa/Cairo; events overlap today…today+6) |
+
+### Multi-day general events
+
+General events live in `public.notifications` with `type = 'GENERAL'`.
+
+| Field | Meaning |
+|-------|---------|
+| `notification_date` / `event_date` | **Start** (first day), required on create |
+| `end_date` | Optional **last** day; omit or `null` = single-day |
+| `event_time` | Optional; applies to **every** day in the range |
+
+An event **covers** a calendar day when:
+
+`notification_date <= day` and `coalesce(end_date, notification_date) >= day`
+
+List endpoints (`/events`, `/events/general`, `/notifications/month`, dashboard week list/count) use this **overlap** rule, not equality on the start date only. Date query values must be strict **`YYYY-MM-DD`**; invalid or end-before-start returns **400**.
+
+`openapi/openapi.yaml` documents request/response shapes including `end_date`.
 
 ### Examples
 
@@ -226,19 +248,24 @@ curl -X POST "$BASE/snooze-confession-reminder/<child-uuid>" \
   -H "Authorization: Bearer $TOKEN" -H "apikey: $ANON_KEY" -H "Content-Type: application/json" \
   -d '{"snoozed_until":"2026-08-30"}'
 
-# create a general event
+# create a single-day general event
 curl -X POST "$BASE/events" \
   -H "Authorization: Bearer $TOKEN" -H "apikey: $ANON_KEY" -H "Content-Type: application/json" \
-  -d '{"title":"Church Meeting","message":"Meeting at 7 PM","event_date":"2026-08-20"}'
+  -d '{"title":"Church Meeting","message":"Meeting at 7 PM","event_date":"2026-08-20","event_time":"19:00"}'
+
+# create a multi-day general event (Mon–Wed)
+curl -X POST "$BASE/events" \
+  -H "Authorization: Bearer $TOKEN" -H "apikey: $ANON_KEY" -H "Content-Type: application/json" \
+  -d '{"title":"Retreat","event_date":"2026-08-20","end_date":"2026-08-22","event_time":"09:00"}'
 
 # month notifications calendar
 curl -X GET "$BASE/notifications/month?year=2026&month=9" \
   -H "Authorization: Bearer $TOKEN" -H "apikey: $ANON_KEY"
 
-# create a notification (uses public.notifications)
+# create a notification (same table as events; start + optional end_date)
 curl -X POST "$BASE/notifications" \
   -H "Authorization: Bearer $TOKEN" -H "apikey: $ANON_KEY" -H "Content-Type: application/json" \
-  -d '{"title":"Church Meeting","message":"Meeting at 7 PM","notification_date":"2026-08-20"}'
+  -d '{"title":"Church Meeting","message":"Meeting at 7 PM","notification_date":"2026-08-20","end_date":"2026-08-21"}'
 
 # today's birthdays
 curl -X GET "$BASE/birthdays/today" -H "Authorization: Bearer $TOKEN" -H "apikey: $ANON_KEY"

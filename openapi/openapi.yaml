@@ -7,6 +7,8 @@ info:
     header (a signed-in user's JWT) and the `apikey` header (your project's
     publishable key). RLS still enforces per-father data isolation underneath.
     User accounts are admin-provisioned via POST /register (public signup is disabled).
+    General events support optional multi-day ranges via end_date (start = notification_date / event_date).
+    "Today" and calendar filters use Africa/Cairo and range-overlap semantics.
   version: "1.0.0"
 
 servers:
@@ -241,7 +243,19 @@ components:
         type: { type: string, enum: [GENERAL] }
         title: { type: string, example: "Church Meeting" }
         message: { type: string, nullable: true, example: "Meeting at 7 PM" }
-        notification_date: { type: string, format: date, example: "2026-08-20" }
+        notification_date:
+          type: string
+          format: date
+          example: "2026-08-20"
+          description: Start date (first day) of the event.
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          example: "2026-08-22"
+          description: >
+            Optional last day for multi-day events. Null = single-day (effective end is notification_date).
+            When set, must be on or after notification_date. event_time applies to every day in the range.
         event_time: { type: string, format: time, nullable: true, example: "19:00:00", description: "Optional clock time (HH:MM or HH:MM:SS); null/omitted = unspecified" }
         status: { type: string, enum: [SCHEDULED, DELIVERED, READ] }
         is_read: { type: boolean }
@@ -253,8 +267,57 @@ components:
       properties:
         title: { type: string, example: "Church Meeting" }
         message: { type: string, example: "Meeting at 7 PM" }
-        notification_date: { type: string, format: date, example: "2026-08-20" }
+        notification_date: { type: string, format: date, example: "2026-08-20", description: "Start date (required)." }
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          example: "2026-08-22"
+          description: Optional last day (YYYY-MM-DD). Omit for single-day. Must be >= notification_date.
         event_time: { type: string, format: time, nullable: true, example: "19:00", description: "Optional; omit or null for no specific time" }
+        child_id: { type: string, format: uuid, nullable: true }
+
+    NotificationUpdate:
+      type: object
+      description: Partial update. Omitted fields are unchanged. Send end_date null to clear multi-day range.
+      properties:
+        title: { type: string, example: "Church Meeting" }
+        message: { type: string, nullable: true, example: "Meeting at 7 PM" }
+        notification_date: { type: string, format: date, example: "2026-08-20" }
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          description: Last day, or null to make single-day. Must be >= notification_date when set.
+        event_time: { type: string, format: time, nullable: true, example: "19:00" }
+        child_id: { type: string, format: uuid, nullable: true }
+
+    EventCreate:
+      type: object
+      required: [title, event_date]
+      properties:
+        title: { type: string, example: "Church Meeting" }
+        message: { type: string, example: "Meeting at 7 PM" }
+        event_date: { type: string, format: date, example: "2026-08-20", description: "Start date (maps to notification_date)." }
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          example: "2026-08-22"
+          description: Optional last day. Omit for single-day.
+        event_time: { type: string, format: time, nullable: true, example: "19:00" }
+        child_id: { type: string, format: uuid, nullable: true }
+
+    EventUpdate:
+      type: object
+      description: Partial update via PATCH /events/{id}. Accepts event_date or notification_date as start date.
+      properties:
+        title: { type: string }
+        message: { type: string, nullable: true }
+        event_date: { type: string, format: date }
+        notification_date: { type: string, format: date }
+        end_date: { type: string, format: date, nullable: true }
+        event_time: { type: string, format: time, nullable: true }
         child_id: { type: string, format: uuid, nullable: true }
 
     Birthday:
@@ -285,7 +348,10 @@ components:
         general_events_this_week_count:
           type: integer
           example: 4
-          description: Number of general events with notification_date from today through today+6 days (inclusive rolling window; today = Africa/Cairo local date)
+          description: >
+            Count of general events whose date range overlaps the rolling window from today through
+            today+6 days (Africa/Cairo). An event is included when notification_date <= window_end and
+            coalesce(end_date, notification_date) >= window_start. Each event counted once.
         birthdays_yesterday:
           type: array
           items: { $ref: '#/components/schemas/Birthday' }
@@ -301,7 +367,9 @@ components:
         general_events_this_week:
           type: array
           items: { $ref: '#/components/schemas/Notification' }
-          description: General events with notification_date from today through today+6 days (inclusive; today = Africa/Cairo local date, not UTC)
+          description: >
+            General events whose range overlaps today through today+6 days (Africa/Cairo), same overlap
+            rule as general_events_this_week_count. Includes end_date when set.
 
     ErrorResponse:
       type: object
@@ -767,7 +835,9 @@ paths:
     post:
       summary: Create a general event/notification
       description: >
-        Creates a row in public.notifications. Requires title and notification_date.
+        Creates a row in public.notifications (type GENERAL). Requires title and notification_date (start).
+        Optional end_date for multi-day events; omit for single-day. Returns 400 if dates are not YYYY-MM-DD
+        or if end_date is before notification_date.
       tags: [Notifications]
       requestBody:
         required: true
@@ -790,18 +860,21 @@ paths:
   /notifications/month:
     get:
       summary: General events for a given month (full details)
+      description: >
+        Returns general events whose date range overlaps the requested calendar month (not only events
+        starting in that month). Multi-day events that span two months appear in both month responses.
       tags: [Notifications]
       parameters:
         - name: year
           in: query
           required: false
           schema: { type: integer, example: 2026 }
-          description: Calendar year (defaults to current UTC year)
+          description: Calendar year (defaults to current year in Africa/Cairo)
         - name: month
           in: query
           required: false
           schema: { type: integer, minimum: 1, maximum: 12, example: 9 }
-          description: Calendar month 1-12 (defaults to current UTC month)
+          description: Calendar month 1-12 (defaults to current month in Africa/Cairo)
       responses:
         '200':
           description: OK
@@ -816,9 +889,51 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /notifications/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      summary: Update a general event/notification
+      description: >
+        Partial update. end_date null clears the range (single-day). Dates must be YYYY-MM-DD; end_date
+        must not be before notification_date.
+      tags: [Notifications]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationUpdate' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { $ref: '#/components/schemas/Notification' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      summary: Delete a general event/notification
+      tags: [Notifications]
+      responses:
+        '200':
+          description: OK
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /notifications/general/today:
     get:
       summary: Today's general events
+      description: >
+        Deprecated path in this spec; production clients use GET /events/general/today. Events active on
+        today (Africa/Cairo): start <= today and coalesce(end_date, start) >= today.
       tags: [Notifications]
       responses:
         '200':
@@ -835,12 +950,16 @@ paths:
   /notifications/general:
     get:
       summary: General events for a specific date
+      description: >
+        Deprecated path in this spec; production clients use GET /events/general?date=YYYY-MM-DD. date
+        must be strict YYYY-MM-DD. Returns events covering that day (overlap rule).
       tags: [Notifications]
       parameters:
         - name: date
           in: query
           required: true
-          schema: { type: string, format: date }
+          schema: { type: string, format: date, example: "2026-08-20" }
+          description: Calendar day (YYYY-MM-DD)
       responses:
         '200':
           description: OK
@@ -909,6 +1028,144 @@ paths:
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/Birthday' }
+
+  /events:
+    post:
+      summary: Create a general event
+      description: >
+        Same data as POST /notifications but uses event_date for the start date. Optional end_date for
+        multi-day events.
+      tags: [Events]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { $ref: '#/components/schemas/Notification' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      summary: List my general events
+      description: >
+        Optional ?date=YYYY-MM-DD filters to events covering that day (Africa/Cairo overlap rule). Without
+        date, returns all general events for the authenticated father.
+      tags: [Events]
+      parameters:
+        - name: date
+          in: query
+          required: false
+          schema: { type: string, format: date, example: "2026-08-20" }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Notification' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /events/general/today:
+    get:
+      summary: Today's general events
+      description: Events covering today in Africa/Cairo (overlap rule; not UTC midnight).
+      tags: [Events]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Notification' }
+
+  /events/general:
+    get:
+      summary: General events for a specific date
+      tags: [Events]
+      parameters:
+        - name: date
+          in: query
+          required: false
+          schema: { type: string, format: date, example: "2026-08-20" }
+          description: Defaults to today (Africa/Cairo) if omitted. Strict YYYY-MM-DD.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Notification' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /events/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      summary: Update a general event
+      tags: [Events]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventUpdate' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { $ref: '#/components/schemas/Notification' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /events/{id}/read:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      summary: Mark a general event as read
+      description: Sets is_read for the whole event (not per day of a multi-day range).
+      tags: [Events]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { $ref: '#/components/schemas/Notification' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /dashboard:
     get:
