@@ -121,7 +121,7 @@ components:
         phone_number_2: { type: string, nullable: true, example: "+201112345678" }
         marital_status:
           type: string
-          enum: [single, married]
+          enum: [single, married, widower, widow, engaged, engaged_female]
           example: single
         marriage_date: { type: string, format: date, nullable: true, example: "2024-06-15" }
         age: { type: integer, nullable: true, example: 16 }
@@ -147,7 +147,7 @@ components:
         phone_number_2: { type: string, nullable: true, example: "+201112345678" }
         marital_status:
           type: string
-          enum: [single, married]
+          enum: [single, married, widower, widow, engaged, engaged_female]
           default: single
         marriage_date: { type: string, format: date, nullable: true, example: "2024-06-15" }
         stage_id: { type: integer, example: 9 }
@@ -162,7 +162,7 @@ components:
         phone_number_2: { type: string, nullable: true }
         marital_status:
           type: string
-          enum: [single, married]
+          enum: [single, married, widower, widow, engaged, engaged_female]
         marriage_date: { type: string, format: date, nullable: true }
         stage_id: { type: integer }
 

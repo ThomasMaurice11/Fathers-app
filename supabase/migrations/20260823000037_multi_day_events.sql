@@ -1,5 +1,5 @@
 -- ============================================================
--- 000035: optional end_date for multi-day general events
+-- 000037: optional end_date for multi-day general events
 -- ============================================================
 
 alter table public.notifications
