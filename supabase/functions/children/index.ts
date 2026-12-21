@@ -51,14 +51,34 @@ function parseOptionalEgyptianPhone(input: string | null | undefined): { ok: tru
   return { ok: true, value: normalized };
 }
 
-type MaritalStatus = "single" | "married";
+type MaritalStatus =
+  | "single"
+  | "married"
+  | "widower"
+  | "widow"
+  | "engaged"
+  | "engaged_female";
+
+const MARITAL_STATUSES: ReadonlySet<string> = new Set([
+  "single",
+  "married",
+  "widower",
+  "widow",
+  "engaged",
+  "engaged_female",
+]);
+
+const MARITAL_STATUS_ERROR =
+  "marital_status must be 'single', 'married', 'widower', 'widow', 'engaged', or 'engaged_female'";
 
 function parseMaritalStatus(input: unknown): { ok: true; value: MaritalStatus } | { ok: false } {
-  if (input === "single" || input === "married") return { ok: true, value: input };
+  if (typeof input === "string" && MARITAL_STATUSES.has(input)) {
+    return { ok: true, value: input as MaritalStatus };
+  }
   return { ok: false };
 }
 
-/** Resolve marital_status + marriage_date together. marriage_date is cleared when single. */
+/** Resolve marital_status + marriage_date together. marriage_date is only kept for married. */
 function resolveMaritalFields(opts: {
   maritalStatus?: unknown;
   marriageDate?: string | null;
@@ -77,7 +97,7 @@ function resolveMaritalFields(opts: {
   if (statusProvided) {
     const parsed = parseMaritalStatus(opts.maritalStatus);
     if (!parsed.ok) {
-      return { ok: false, error: "marital_status must be 'single' or 'married'" };
+      return { ok: false, error: MARITAL_STATUS_ERROR };
     }
     status = parsed.value;
   } else if (opts.requireStatus) {
@@ -91,7 +111,7 @@ function resolveMaritalFields(opts: {
   }
 
   let marriageDate: string | null | undefined;
-  if (status === "single") {
+  if (status !== "married") {
     marriageDate = null;
   } else if (dateProvided) {
     if (opts.marriageDate !== null && opts.marriageDate !== "" && isNaN(Date.parse(opts.marriageDate))) {
